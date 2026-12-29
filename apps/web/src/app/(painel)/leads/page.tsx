@@ -1,0 +1,15 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { api, filtros, quemSouEu } from '@/lib/api';
+import { data, LEAD, ORIGEM, plural, reais } from '@/lib/formato';
+import { Cartao, Filtros, Paginas, Topo } from '@/ui/base';
+import { Distribuir } from './acoes';
+import { EtapaLead } from './etapa';
+export const metadata: Metadata = { title: 'Leads' };
+export default async function Leads({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
+  const eu = await quemSouEu(), { f } = await filtros(searchParams, ['q', 'situacao', 'origem', 'dono', 'pagina']), usa = { ...f, situacao: f.situacao || (f.q ? '' : 'abertos') }, r = await api(`/leads?${new URLSearchParams(Object.entries(usa).filter(([, v]) => v && v !== 'todos'))}`), n = r.numeros, chefia = eu.perfil !== 'representante';
+  return <><Topo titulo="Leads" sub="Empresas interessadas que ainda não são clientes">{chefia && <Distribuir n={n.sem_dono} />}<Link className="b p" href="/leads/novo">Novo lead</Link></Topo>
+    <section className="numeros" aria-label="Indicadores"><Link href="/leads"><span>Em aberto</span><strong>{n.abertos}</strong><span>{n.novos} sem primeiro contato</span></Link>{chefia && <Link href="/leads?dono=sem"><span>Sem representante</span><strong>{n.sem_dono}</strong></Link>}<Link href="/leads?situacao=convertido"><span>Viraram clientes</span><strong>{n.convertidos}</strong><span>de {n.recebidos} recebidos em 90 dias</span></Link></section>
+    <Cartao><Filtros q={f.q} dica="Empresa, contato ou CNPJ"><select name="situacao" defaultValue={f.situacao || 'abertos'} aria-label="Etapa"><option value="abertos">Em aberto</option><option value="todos">Todos</option>{Object.entries(LEAD).map(([v, x]) => <option key={v} value={v}>{x}</option>)}</select><select name="origem" defaultValue={f.origem} aria-label="Origem"><option value="">Todas as origens</option>{Object.entries(ORIGEM).map(([v, x]) => <option key={v} value={v}>{x}</option>)}</select></Filtros>
+      {r.itens.length ? <div className="rolagem"><table className="cel"><thead><tr><th>Empresa</th><th>Cidade</th><th>Origem</th><th className="n">Volume estimado</th><th>Etapa</th>{chefia && <th>Representante</th>}<th>Chegou em</th></tr></thead><tbody>{r.itens.map((l: any) => <tr key={l.id}><td><Link href={`/leads/${l.id}`}>{l.empresa}</Link>{l.ja_cliente && l.situacao !== 'convertido' && <> <span className="e azul">Já é cliente</span></>}<small>{l.contato}</small></td><td data-r="Cidade">{[l.cidade, l.uf].filter(Boolean).join(', ')}</td><td data-r="Origem">{ORIGEM[l.origem]}</td><td className="n" data-r="Volume estimado">{l.volume_estimado ? reais(l.volume_estimado) : 'A levantar'}</td><td data-r="Etapa"><EtapaLead s={l.situacao} /></td>{chefia && <td data-r="Representante">{l.representante ?? 'Sem representante'}</td>}<td data-r="Chegou em">{data(l.criado_em)}</td></tr>)}</tbody></table></div> : <p className="vazio">Nenhum lead com estes filtros.</p>}<Paginas total={r.total} porPagina={r.por_pagina} pagina={Number(f.pagina) || 1} filtros={f} /><p className="nota">{plural(r.total, 'lead', 'leads')}</p></Cartao></>;
+}

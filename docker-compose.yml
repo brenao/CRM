@@ -1,0 +1,96 @@
+# Tudo em uma máquina: banco, migração, API, telas e porta de entrada (Caddy, com HTTPS automático).
+# Desenvolvimento: só o banco ("npm run banco"). Completo: docker compose --profile completo up -d --build
+name: crm-rosset
+x-seguro: &seguro
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  profiles: [completo]
+
+services:
+  banco:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: crm_dono
+      POSTGRES_DB: crm
+      POSTGRES_PASSWORD: ${BANCO_DONO_SENHA:?rode npm run preparar}
+    # Só esta máquina acessa a porta do banco.
+    ports: ["127.0.0.1:${BANCO_PORTA:-5432}:5432"]
+    volumes: ["banco:/var/lib/postgresql/data"]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U crm_dono -d crm"], interval: 5s, timeout: 3s, retries: 12 }
+    networks: [dados]
+
+  migracao:
+    <<: *seguro
+    restart: "no"
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    command: ["node", "dist/banco/migrar.js"]
+    environment:
+      BANCO_MIGRACAO_URL: postgres://crm_dono:${BANCO_DONO_SENHA}@banco:5432/crm
+      BANCO_APP_URL: postgres://crm_app:${BANCO_APP_SENHA}@banco:5432/crm
+      BANCO_AUTH_URL: postgres://crm_auth:${BANCO_AUTH_SENHA}@banco:5432/crm
+    depends_on: { banco: { condition: service_healthy } }
+    networks: [dados]
+
+  api:
+    <<: *seguro
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    # A API não recebe a senha da conta dona do banco.
+    environment:
+      NODE_ENV: production
+      APP_URL: ${APP_URL}
+      BANCO_APP_URL: postgres://crm_app:${BANCO_APP_SENHA}@banco:5432/crm
+      BANCO_AUTH_URL: postgres://crm_auth:${BANCO_AUTH_SENHA}@banco:5432/crm
+      SEGREDO_SESSAO: ${SEGREDO_SESSAO}
+      PROXIES_CONFIAVEIS: "1"
+      ALERTA_WEBHOOK_URL: ${ALERTA_WEBHOOK_URL:-}
+    depends_on: { migracao: { condition: service_completed_successfully } }
+    healthcheck: { test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/saude').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"], interval: 15s, timeout: 5s, retries: 5, start_period: 20s }
+    networks: [dados, frente]
+
+  # Prazos, quedas, e-mail e Reclame Aqui. Só ele recebe as senhas das integrações.
+  tarefas:
+    <<: *seguro
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    command: ["node", "dist/tarefas/main.js"]
+    environment:
+      NODE_ENV: production
+      APP_URL: ${APP_URL}
+      BANCO_APP_URL: postgres://crm_app:${BANCO_APP_SENHA}@banco:5432/crm
+      BANCO_AUTH_URL: postgres://crm_auth:${BANCO_AUTH_SENHA}@banco:5432/crm
+      SEGREDO_SESSAO: ${SEGREDO_SESSAO}
+      SMTP_URL: ${SMTP_URL:-}
+      EMAIL_REMETENTE: ${EMAIL_REMETENTE:-}
+      EMAIL_RESPOSTA: ${EMAIL_RESPOSTA:-}
+      IMAP_URL: ${IMAP_URL:-}
+      RA_URL: ${RA_URL:-}
+      RA_USUARIO: ${RA_USUARIO:-}
+      RA_SENHA: ${RA_SENHA:-}
+      ALERTA_WEBHOOK_URL: ${ALERTA_WEBHOOK_URL:-}
+    depends_on: { migracao: { condition: service_completed_successfully } }
+    networks: [dados, frente]
+
+  web:
+    <<: *seguro
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    environment: { NODE_ENV: production, API_URL: "http://api:4000" }
+    tmpfs: [/tmp, "/app/apps/web/.next/cache:uid=1000,gid=1000"]
+    depends_on: { api: { condition: service_healthy } }
+    networks: [frente]
+
+  porta:
+    <<: *seguro
+    image: caddy:2-alpine
+    cap_add: [NET_BIND_SERVICE]
+    environment: { APP_URL: "${APP_URL}" }
+    ports: ["80:80", "443:443", "3000:3000"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data", "caddy-config:/config"]
+    depends_on: [web, api]
+    networks: [frente]
+
+networks: { dados: {}, frente: {} }
+volumes: { banco: {}, caddy: {}, caddy-config: {} }

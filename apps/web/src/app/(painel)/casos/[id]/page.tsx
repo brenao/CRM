@@ -1,0 +1,58 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { api, filtros, quemSouEu } from '@/lib/api';
+import { brl, CANAL, CASO, CATEGORIA, num, quando, SOLUCAO } from '@/lib/formato';
+import { Anexar, Fotos } from '@/ui/anexos';
+import { Cartao, Dado, Topo } from '@/ui/base';
+import { EtapaCaso, Gravidade, ListaCasos, Prazo } from '@/ui/caso';
+import { Acao } from '@/ui/form';
+import { BotaoForm } from '@/ui/formulario';
+import { Consumidor, Escrever, Triar } from './acoes';
+export const metadata: Metadata = { title: 'Reclamação' };
+const PASSOS = ['novo', 'triagem', 'analise', 'solucao_proposta', 'encerrado'];
+const PUBLICACAO: Record<string, [string, string]> = { na_fila: ['Na fila para publicar', 'azul'], publicada: ['Publicada', 'verde'], falhou: ['Não publicada', 'verm'] };
+
+export default async function Caso({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
+  const { id } = await params, { f } = await filtros(searchParams, ['falha']), eu = await quemSouEu();
+  const [c, anexos, op] = await Promise.all([api(`/casos/${id}`), api<any[]>(`/casos/${id}/anexos`), api('/casos/opcoes')]), s = c.situacao as string, v = { versao: c.versao };
+  const trata = ['atendimento', 'diretora'].includes(eu.perfil), aberto = !['encerrado', 'unido', 'cancelado'].includes(s), onde = PASSOS.indexOf(s === 'aguardando_cliente' ? 'analise' : s);
+  const causas = op.causas.filter((x: any) => x.ativa || x.id === c.causa_raiz_id).map((x: any) => [x.id, x.nome] as [string, string]);
+  const laudo = ['atendimento', 'qualidade', 'diretora'].includes(eu.perfil) && ['triagem', 'analise', 'aguardando_cliente'].includes(s);
+  const outros = trata && s === 'triagem' && !c.eh_principal && c.conta_id ? (await api(`/casos?conta=${c.conta_id}&situacao=abertos`)).itens.filter((x: any) => x.id !== id && !x.eh_principal) : [];
+  return <>
+    <Topo titulo={c.titulo} voltar={['/casos', 'Reclamações']} sub={<>{c.protocolo} · {c.conta_id ? <Link href={`/clientes/${c.conta_id}`}>{c.cliente}</Link> : c.cliente} · <EtapaCaso s={s} /> {c.gravidade === 'critica' && <Gravidade g="critica" />}</>}>
+      {trata && !c.responsavel_id && aberto && <Acao rotulo="Assumir" estilo="p" rota={`/casos/${id}/assumir`} />}
+      {trata && c.responsavel_id && ['novo', 'triagem', 'analise'].includes(s) && !c.eh_principal && <Triar c={c} op={op} />}
+      {trata && s === 'triagem' && <><Acao rotulo="Iniciar análise" estilo="p" rota={`/casos/${id}/analisar`} corpo={v} />{outros.length > 0 && <BotaoForm rotulo="Unir a outra" titulo="Unir a outra reclamação do cliente" explica="Use quando a mesma reclamação chegou duas vezes. O histórico passa a aparecer na outra." rota={`/casos/${id}/unir`} corpo={v} campos={[{ n: 'destino', r: 'Reclamação que continua', tipo: 'escolha', opcoes: outros.map((x: any) => [x.id, `${x.protocolo}: ${x.titulo}`]) }]} confirmar="Unir" ir="/casos/:id" />}{!c.eh_principal && <Acao rotulo="Cancelar" estilo="r" rota={`/casos/${id}/cancelar`} corpo={v} titulo="Cancelar esta reclamação?" motivo="Motivo" />}</>}
+      {trata && s === 'aguardando_cliente' && <Acao rotulo="Retomar análise" estilo="p" rota={`/casos/${id}/etapa`} corpo={{ ...v, para: 'analise', motivo: 'Análise retomada' }} />}
+      {laudo && <BotaoForm rotulo={c.laudo ? 'Alterar laudo' : 'Registrar laudo'} estilo={eu.perfil === 'qualidade' ? 'p' : ''} rota={`/casos/${id}/laudo`} corpo={v} campos={[{ n: 'laudo', r: 'Laudo', tipo: 'area', valor: c.laudo, ajuda: 'O que foi testado e o que se constatou. O cliente não vê este texto.' }, { n: 'causa_raiz_id', r: 'Causa raiz', tipo: 'escolha', opcoes: causas, valor: c.causa_raiz_id, livre: true }]} />}
+      {trata && s === 'analise' && <>{!c.eh_principal && <Acao rotulo="Aguardar cliente" rota={`/casos/${id}/etapa`} corpo={{ ...v, para: 'aguardando_cliente' }} titulo="Pedir algo ao cliente" explica="O prazo de solução para até o cliente responder. Ele vê este texto no portal." motivo="O que o cliente precisa enviar" />}
+        <BotaoForm rotulo="Propor solução" estilo="p" rota={`/casos/${id}/solucao`} corpo={v} explica={c.exige_laudo && !c.laudo ? 'Este defeito precisa do laudo da qualidade antes.' : undefined} campos={[{ n: 'solucao', r: 'Solução', tipo: 'escolha', opcoes: Object.entries(SOLUCAO), valor: c.solucao }, { n: 'custo_estimado', r: 'Custo estimado (R$)', tipo: 'numero', valor: c.custo_estimado, ajuda: 'Acima do limite, vai para aprovação.' }, { n: 'resposta', r: 'Resposta para o cliente', tipo: 'area', valor: c.resposta }]} /></>}
+      {trata && s === 'solucao_proposta' && c.aprovacao !== 'pendente' && <BotaoForm rotulo="Encerrar" estilo="p" titulo="Encerrar a reclamação" explica="Se o cliente usa o portal, ele é perguntado se a solução serviu. Um “não” reabre." rota={`/casos/${id}/encerrar`} corpo={v} campos={[{ n: 'causa_raiz_id', r: 'Causa raiz', tipo: 'escolha', opcoes: causas, valor: c.causa_raiz_id }, { n: 'custo', r: 'Custo final (R$)', tipo: 'numero', valor: c.custo_estimado }]} confirmar="Encerrar" />}
+      {trata && s === 'solucao_proposta' && <Acao rotulo="Voltar para análise" rota={`/casos/${id}/etapa`} corpo={{ ...v, para: 'analise' }} titulo="Voltar para análise?" motivo="Motivo" />}
+      {trata && s === 'encerrado' && c.cliente_aceitou === null && !c.eh_principal && <><Acao rotulo="Cliente aceitou" rota={`/casos/${id}/aceite`} corpo={{ aceitou: true }} /><Acao rotulo="Cliente não aceitou" rota={`/casos/${id}/aceite`} corpo={{ aceitou: false }} titulo="Reabrir a reclamação" motivo="O que faltou resolver" campo="comentario" confirmar="Reabrir" /></>}
+    </Topo>
+    {f.falha && <p className="aviso laranja" role="alert">A reclamação foi registrada, mas um arquivo não foi enviado. {f.falha.slice(0, 200)}</p>}
+    {c.unido_a && <p className="aviso">Esta reclamação foi unida a <Link href={`/casos/${c.unido_a}`}>{c.unido_protocolo}</Link>.</p>}
+    {c.principal_id && <p className="aviso laranja"><span>Há outras reclamações do mesmo lote. A origem é tratada em <Link href={`/casos/${c.principal_id}`}>{c.principal_protocolo}</Link>.</span></p>}
+    {s === 'cancelado' && <p className="aviso">Cancelada: {c.motivo_fim}</p>}
+    {c.aprovacao === 'pendente' && <div className="aviso laranja"><span>{SOLUCAO[c.solucao]} de {brl(c.custo_estimado)} aguarda {c.aprovacao_nivel === 'gerente' ? 'a gerência regional' : 'a diretora de vendas'}.</span>{c.alcada && <span className="acoes"><Acao rotulo="Aprovar" estilo="p" rota={`/casos/${id}/decidir`} corpo={{ ...v, decisao: 'aprovada' }} titulo={`Aprovar ${brl(c.custo_estimado)}?`} explica={c.resposta} /><Acao rotulo="Recusar" rota={`/casos/${id}/decidir`} corpo={{ ...v, decisao: 'recusada' }} titulo="Recusar a solução" motivo="Explique para o atendimento" campo="comentario" confirmar="Recusar" /></span>}</div>}
+    {s !== 'cancelado' && s !== 'unido' && <ol className="passos" aria-label="Etapas">{PASSOS.map((x, i) => <li key={x} className={i <= onde ? 'feito' : ''} aria-current={i === onde ? 'step' : undefined}>{i === onde ? CASO[s] : CASO[x]}</li>)}</ol>}
+    <div className="duas"><div className="pilha">
+      {c.eh_principal && <Cartao titulo="Reclamações deste lote" acao={<Link className="b" href={`/lotes/${c.lote_id}`}>Ver quem recebeu o lote</Link>}><ListaCasos itens={c.filhos} vazio="Nenhuma reclamação ligada." /></Cartao>}
+      <Cartao titulo="Conversa e histórico" sub="O que tem borda tracejada é interno: o cliente não vê."><ol className="conversa">
+        <li className="cliente"><header><strong>{c.eh_principal ? 'CRM' : c.cliente}</strong><small>{quando(c.criado_em)} · {CANAL[c.canal]}{c.autor && c.canal !== 'portal' && `, registrado por ${c.autor}`}</small></header><p className="texto">{c.descricao}</p></li>
+        {c.unidos.map((u: any) => <li key={u.id} className="cliente"><header><strong>Também chegou por {CANAL[u.canal]}</strong><small>{quando(u.criado_em)} · {u.protocolo_externo ?? u.protocolo}</small></header><p className="texto">{u.descricao}</p></li>)}
+        {c.eventos.filter((x: any) => x.tipo !== 'abertura').map((x: any) => x.tipo === 'etapa' ? <li key={x.id} className="marco">{quando(x.em)} · {CASO[x.para]}{x.autor && `, por ${x.autor}`}{x.texto && `: ${x.texto}`}</li>
+          : <li key={x.id} className={x.tipo === 'cliente' ? 'cliente' : x.publico ? '' : 'interno'}><header><strong>{x.tipo === 'cliente' ? c.cliente : x.autor ?? 'CRM'}</strong><small>{x.tipo === 'resposta' ? 'Resposta ao cliente · ' : x.tipo === 'cliente' ? '' : 'Interno · '}{quando(x.em)}{x.veio_de && ` · ${x.veio_de}`}</small></header><p className="texto">{x.texto}</p></li>)}
+      </ol>{aberto && <Escrever key={`${s !== 'novo'}`} id={id} responde={trata && s !== 'novo' && !c.eh_principal} ra={c.publica_no_ra} sugestao={s === 'solucao_proposta' && c.aprovacao !== 'pendente' ? c.resposta : ''} />}</Cartao>
+      {c.publicacoes.length > 0 && <Cartao titulo="Publicações no Reclame Aqui" sub="Cada texto sai uma única vez."><ul className="lista">{c.publicacoes.map((p: any) => <li key={p.id}><div><span className={`e ${PUBLICACAO[p.situacao]?.[1] ?? ''}`}>{PUBLICACAO[p.situacao]?.[0] ?? p.situacao}</span> <span className="nota">{p.autor}, {quando(p.publicada_em ?? p.confirmado_em)}</span><p className="texto">{p.texto}</p>{p.erro && <p className="nota">{p.erro}</p>}</div></li>)}</ul></Cartao>}
+      <Cartao titulo="Fotos e arquivos"><Fotos itens={anexos} base="/anexos" />{aberto && <Anexar rota={`/casos/${id}/anexos`} />}</Cartao>
+    </div><div className="pilha">
+      <Cartao titulo="Dados"><dl className="dados um"><Dado r="Prazo"><Prazo c={{ ...c, sem_resposta: !c.respondido_em }} /></Dado><Dado r="Responsável">{c.responsavel ?? 'Ninguém assumiu ainda'}</Dado>{c.representante && <Dado r="Representante">{c.representante}, {c.regiao}</Dado>}<Dado r="Assunto">{c.categoria_id ? `${CATEGORIA[c.categoria_id]}${c.subcategoria ? `: ${c.subcategoria}` : ''}` : 'A definir na triagem'}</Dado><Dado r="Gravidade"><Gravidade g={c.gravidade} /></Dado>
+        {c.pedido_id && <Dado r="Pedido">{eu.perfil === 'qualidade' ? c.pedido_numero : <Link href={`/pedidos/${c.pedido_id}`}>{c.pedido_numero}</Link>}{c.artigo && `, ${c.artigo}, ${c.cor}`}</Dado>}{c.lote_id && <Dado r="Lote"><Link href={`/lotes/${c.lote_id}`}>{c.lote}</Link></Dado>}{c.quantidade_afetada && <Dado r="Quantidade afetada">{num(c.quantidade_afetada)} {c.unidade}</Dado>}{c.protocolo_externo && <Dado r="Protocolo no canal">{c.protocolo_externo}</Dado>}{c.contato && <Dado r="Contato">{[c.contato.nome, c.contato.telefone, c.contato.email].filter(Boolean).join(', ')}</Dado>}</dl>
+        {eu.perfil === 'atendimento' && (c.consumidor_id || c.canal === 'email') && <Consumidor id={id} consumidor={!!c.consumidor_id} />}</Cartao>
+      {(c.laudo || c.exige_laudo) && <Cartao titulo="Laudo da qualidade">{c.laudo ? <><p className="texto">{c.laudo}</p><p className="nota">{c.laudo_autor}, {quando(c.laudo_em)}</p></> : <p className="vazio">Ainda não registrado. Sem ele, a solução não pode ser proposta.</p>}</Cartao>}
+      {c.solucao && <Cartao titulo="Solução"><dl className="dados um"><Dado r="Tipo">{SOLUCAO[c.solucao]}</Dado><Dado r="Custo">{c.custo !== null ? `${brl(c.custo)} (final)` : `${brl(c.custo_estimado)} (estimado)`}</Dado>{c.causa_raiz && <Dado r="Causa raiz">{c.causa_raiz}</Dado>}{c.aprovador && <Dado r={c.aprovacao === 'recusada' ? 'Recusada por' : 'Aprovada por'}>{c.aprovador}{c.aprovacao_comentario && `: ${c.aprovacao_comentario}`}</Dado>}{s === 'encerrado' && <Dado r="O cliente aceitou?">{c.cliente_aceitou === null ? 'Ainda não respondeu' : c.cliente_aceitou ? 'Sim' : 'Não'}</Dado>}</dl></Cartao>}
+    </div></div></>;
+}

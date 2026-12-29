@@ -1,0 +1,30 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { api, filtros, quemSouEu } from '@/lib/api';
+import { plural, QUEDA, reais, SEGMENTO, UFS } from '@/lib/formato';
+import { Cartao, Topo } from '@/ui/base';
+import { Compras } from '@/ui/caso';
+import { Barras } from '@/ui/grafico';
+export const metadata: Metadata = { title: 'Análise de perdas' };
+const ORIGEM: Record<string, string> = { reclamacao: 'Teve reclamação antes da queda', outro: 'Sem reclamação, com motivo registrado', sem_motivo: 'Sem motivo registrado' };
+const POUCAS = 10;
+/** Com poucas contas a porcentagem engana, então mostra só a contagem. */
+const taxa = (q: number, t: number) => (t === 0 ? 'Nenhuma conta' : t < POUCAS ? `${q} de ${t}` : `${Math.round((q / t) * 100)}% (${q} de ${t})`);
+export default async function Perdas({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
+  const eu = await quemSouEu(), { f, q } = await filtros(searchParams, ['regiao', 'uf', 'representante', 'segmento', 'dias']), [r, eq] = await Promise.all([api(`/perdas${q}`), api('/equipe')]), t = r.total, dias = f.dias || '90';
+  const cai = t.anterior > 0 ? Math.round((1 - Number(t.atual) / Number(t.anterior)) * 100) : null;
+  return <><Topo titulo="Análise de perdas" sub={`Últimos ${dias} dias contra o mesmo período do ano passado`}><Link className="b" href="/perdas/origens">Por assunto e lote</Link></Topo>
+    <form className="filtros">
+      <select name="dias" defaultValue={dias} aria-label="Período">{['30', '90', '180'].map((d) => <option key={d} value={d}>{d} dias</option>)}</select>
+      {eu.perfil === 'diretora' && <select name="regiao" defaultValue={f.regiao} aria-label="Região"><option value="">Todas as regiões</option>{eq.regioes.map((x: any) => <option key={x.id} value={x.id}>{x.nome}</option>)}</select>}
+      <select name="uf" defaultValue={f.uf} aria-label="Estado"><option value="">Todos os estados</option>{(eu.perfil === 'gerente' ? [...new Set(eq.regioes.flatMap((x: any) => x.ufs))] as string[] : UFS).map((u) => <option key={u}>{u}</option>)}</select>
+      <select name="representante" defaultValue={f.representante} aria-label="Representante"><option value="">Todos os representantes</option>{eq.representantes.map((x: any) => <option key={x.id} value={x.id}>{x.nome}</option>)}</select>
+      <select name="segmento" defaultValue={f.segmento} aria-label="Segmento"><option value="">Todos os segmentos</option>{Object.entries(SEGMENTO).map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select><button className="b">Filtrar</button></form>
+    <section className="numeros" aria-label="Indicadores"><div><span>Compras perdidas</span><strong>{reais(t.perdida)}</strong><span>soma de quem comprou menos</span></div><div><span>Clientes comprando menos</span><strong>{t.contas_queda}</strong><span>de {t.contas}</span></div><div><span>Vendas no período</span><strong>{reais(t.atual)}</strong><span>{reais(t.anterior)} no ano passado{cai !== null && (cai > 0 ? `, queda de ${cai}%` : `, alta de ${-cai}%`)}</span></div></section>
+    <p className="aviso">Estes números mostram o que aconteceu junto, não provam a causa. O motivo certo é o que o cliente disser ao representante.</p>
+    <div className="metade"><Cartao titulo="Reclamação e queda" sub="Compras perdidas por situação do cliente">{r.origem.length ? <Barras rotulo="Compras perdidas" itens={r.origem.map((o: any) => ({ chave: o.tipo, nome: ORIGEM[o.tipo], valor: Number(o.perdida), nota: plural(o.contas, 'cliente', 'clientes') }))} /> : <p className="vazio">Nenhum cliente em queda neste recorte.</p>}</Cartao>
+      <Cartao titulo="Motivos informados" sub="O que o cliente disse ao representante">{r.motivos.length ? <Barras rotulo="Compras perdidas por motivo" itens={r.motivos.map((o: any) => ({ chave: o.nome, nome: o.nome, valor: Number(o.perdida), nota: plural(o.contas, 'cliente', 'clientes') }))} /> : <p className="vazio">Nenhum motivo neste recorte.</p>}</Cartao></div>
+    <Cartao titulo="Quem reclama cai mais?" sub={`Clientes que passaram a comprar menos, em grupos parecidos. Com menos de ${POUCAS} clientes, mostramos só a contagem.`}><div className="rolagem"><table className="cel"><thead><tr><th>Segmento</th><th>Porte</th><th className="n">Com reclamação</th><th className="n">Sem reclamação</th></tr></thead><tbody>{r.comparacao.map((x: any) => <tr key={x.segmento + x.porte}><td><strong>{SEGMENTO[x.segmento]}</strong></td><td data-r="Porte">{x.porte === 'maior' ? 'Compram mais' : 'Compram menos'}</td><td className="n" data-r="Com reclamação">{taxa(x.com_queda, x.com)}</td><td className="n" data-r="Sem reclamação">{taxa(x.sem_queda, x.sem)}</td></tr>)}</tbody></table></div>
+      {r.prazo.length > 0 && <dl className="dados">{r.prazo.map((x: any) => <div key={String(x.tarde)}><dt>{x.tarde ? 'Reclamação resolvida fora do prazo ou vencida' : 'Reclamação dentro do prazo'}</dt><dd>{taxa(x.contas_queda, x.contas)} passaram a comprar menos</dd></div>)}</dl>}</Cartao>
+    <Cartao titulo="Clientes" sub="Maior perda primeiro, até 50">{r.contas.length ? <div className="rolagem"><table className="cel"><thead><tr><th>Cliente</th><th>Representante</th><th>Compras</th><th className="n">Agora</th><th className="n">Ano passado</th><th className="n">Perda</th><th>Motivo</th><th>Tratamento</th></tr></thead><tbody>{r.contas.map((c: any) => <tr key={c.conta_id}><td><Link href={`/clientes/${c.conta_id}?aba=perdas`}>{c.nome_fantasia}</Link><small>{c.cidade}, {c.uf}</small></td><td data-r="Representante">{c.representante}</td><td data-r="Compras"><span><Compras s={c.situacao} /></span></td><td className="n" data-r="Agora">{reais(c.atual)}</td><td className="n" data-r="Ano passado">{reais(c.anterior)}</td><td className="n" data-r="Perda">{reais(c.perdida)}</td><td data-r="Motivo"><span>{c.motivo ?? 'Sem motivo'}{c.casos > 0 && <small>{plural(c.casos, 'reclamação', 'reclamações')}</small>}</span></td><td data-r="Tratamento">{c.queda_situacao ? QUEDA[c.queda_situacao] : 'Sem aviso aberto'}</td></tr>)}</tbody></table></div> : <p className="vazio">Nenhum cliente em queda neste recorte.</p>}</Cartao></>;
+}
